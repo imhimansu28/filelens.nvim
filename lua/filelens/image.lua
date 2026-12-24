@@ -67,7 +67,17 @@ local function i32(data, pos)
   return val >= 2147483648 and (val - 4294967296) or val
 end
 
--- Parse an uncompressed 24-bit or 32-bit BMP into width, height, and pixel getter.
+-- Return the active Normal background RGB for alpha-blending transparent PNGs/SVGs.
+---@return integer, integer, integer
+local function normal_bg_rgb()
+  local bg = vim.api.nvim_get_hl(0, { name = 'Normal', link = false }).bg
+  if not bg then
+    return vim.o.background == 'light' and 249 or 24, vim.o.background == 'light' and 245 or 24, vim.o.background == 'light' and 215 or 24
+  end
+  return math.floor(bg / 65536) % 256, math.floor(bg / 256) % 256, bg % 256
+end
+
+-- Parse an uncompressed 24-bit or 32-bit BMP (BI_RGB or BI_BITFIELDS) into width, height, and pixel getter.
 ---@param bmp_path string
 ---@return integer|nil, integer|nil, (fun(x: integer, y: integer): integer, integer, integer)|nil
 local function read_bmp(bmp_path)
@@ -86,7 +96,9 @@ local function read_bmp(bmp_path)
   local raw_height = i32(data, 23)
   local bpp = u16(data, 29)
   local compression = u32(data, 31)
-  if width <= 0 or raw_height == 0 or (bpp ~= 24 and bpp ~= 32) or compression ~= 0 then
+  -- macOS `sips` writes 32-bit RGBA PNGs as BI_BITFIELDS (compression=3) BGRA BMPs.
+  local valid_comp = compression == 0 or (compression == 3 and bpp == 32)
+  if width <= 0 or raw_height == 0 or (bpp ~= 24 and bpp ~= 32) or not valid_comp then
     return nil, nil, nil
   end
 
@@ -94,10 +106,22 @@ local function read_bmp(bmp_path)
   local height = math.abs(raw_height)
   local bytes_per_px = bpp / 8
   local stride = math.floor((width * bytes_per_px + 3) / 4) * 4
+  local bg_r, bg_g, bg_b = normal_bg_rgb()
 
   local function get_rgb(x, y)
     local row = top_down and y or (height - 1 - y)
     local idx = offset + row * stride + x * bytes_per_px + 1
+    if bpp == 32 then
+      local b, g, r, a = data:byte(idx, idx + 3)
+      r, g, b, a = r or 0, g or 0, b or 0, a or 255
+      if a < 255 then
+        local alpha = a / 255
+        r = math.floor(r * alpha + bg_r * (1 - alpha) + 0.5)
+        g = math.floor(g * alpha + bg_g * (1 - alpha) + 0.5)
+        b = math.floor(b * alpha + bg_b * (1 - alpha) + 0.5)
+      end
+      return r, g, b
+    end
     local b, g, r = data:byte(idx, idx + 2)
     return r or 0, g or 0, b or 0
   end

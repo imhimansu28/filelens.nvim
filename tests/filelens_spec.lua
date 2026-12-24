@@ -41,12 +41,16 @@ with zipfile.ZipFile(root / "sample.docx", "w") as zf:
 # 4. Minimal valid SVG.
 (root / "sample.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#af3a03"/></svg>\n')
 
-# 5. Minimal valid 4x4 PNG (orange square).
+# 5. Minimal valid 4x4 RGB PNG and 4x4 RGBA PNG (with transparency).
 def chunk(tag, data):
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 raw = b"".join(b"\x00" + b"\xaf\x3a\x03" * 4 for _ in range(4))
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 (root / "sample.png").write_bytes(png)
+
+raw_rgba = b"".join(b"\x00" + b"\xaf\x3a\x03\x80" * 4 for _ in range(4))
+png_rgba = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw_rgba)) + chunk(b"IEND", b"")
+(root / "sample_rgba.png").write_bytes(png_rgba)
 ]]
 local gen = vim.system({ 'python3', '-c', fixture_script, tmpdir }, { text = true }):wait()
 assert(gen.code == 0, 'failed to generate fixtures: ' .. (gen.stderr or ''))
@@ -96,6 +100,15 @@ test('PNG renders 24-bit half-block pixels with extmark highlights', function()
   assert(text:find('sample.png', 1, true), 'missing image header')
   assert(text:find('▀', 1, true), 'expected half-block pixel rows')
   assert(#vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) > 0, 'expected pixel highlight extmarks')
+end)
+
+test('RGBA PNG (32-bit BI_BITFIELDS BMP from sips) renders with alpha blending', function()
+  vim.cmd('edit ' .. vim.fn.fnameescape(tmpdir .. '/sample_rgba.png'))
+  local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  local ns = vim.api.nvim_get_namespaces()['filelens-image']
+  assert(vim.bo.filetype == 'filelens')
+  assert(text:find('▀', 1, true), 'expected half-block pixel rows for RGBA PNG')
+  assert(#vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) > 0, 'expected pixel highlight extmarks for RGBA PNG')
 end)
 
 test('SVG renders preview and toggles to editable raw XML via toggle_raw', function()
